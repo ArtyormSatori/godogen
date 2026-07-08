@@ -1,0 +1,9 @@
+# Test-only dependencies. Install with:
+#   pip install -r tests/requirements.txt
+# The suite stubs the heavy SDKs (rembg/onnxruntime, xai-sdk, google-genai),
+# so only these lightweight deps are needed to run it.
+pytest
+pytest-cov
+numpy
+pillow
+requests
