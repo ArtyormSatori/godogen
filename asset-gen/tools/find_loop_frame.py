@@ -102,7 +102,7 @@ def main():
     paths = sorted(frames_dir.glob("*.png"))
     if len(paths) < args.skip + 2:
         print(json.dumps({"error": f"Not enough frames ({len(paths)}) for skip={args.skip}"}))
-        return
+        sys.exit(1)
 
     embeddings = [embed(p) for p in paths]
 

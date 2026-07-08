@@ -122,28 +122,32 @@ def _generate_gemini(args, output: Path, cost: int):
         contents.append(types.Part.from_bytes(data=ref_path.read_bytes(), mime_type=_mime_for_image(ref_path)))
     contents.append(args.prompt)
 
-    client = genai.Client()
-    response = client.models.generate_content(
-        model=GEMINI_MODEL,
-        contents=contents,
-        config=config,
-    )
+    try:
+        client = genai.Client()
+        response = client.models.generate_content(
+            model=GEMINI_MODEL,
+            contents=contents,
+            config=config,
+        )
 
-    if response.parts is None:
-        reason = "unknown"
-        if response.candidates and response.candidates[0].finish_reason:
-            reason = response.candidates[0].finish_reason
-        result_json(False, error=f"Generation blocked (reason: {reason})")
+        if response.parts is None:
+            reason = "unknown"
+            if response.candidates and response.candidates[0].finish_reason:
+                reason = response.candidates[0].finish_reason
+            result_json(False, error=f"Generation blocked (reason: {reason})")
+            sys.exit(1)
+
+        for part in response.parts:
+            if part.inline_data is not None:
+                # Re-encode as real PNG (Gemini may return JPEG data)
+                img = Image.open(io.BytesIO(part.inline_data.data))
+                img.save(output, format="PNG")
+                print(f"Saved: {output}", file=sys.stderr)
+                result_json(True, path=str(output), cost_cents=cost)
+                return
+    except Exception as e:
+        result_json(False, error=str(e))
         sys.exit(1)
-
-    for part in response.parts:
-        if part.inline_data is not None:
-            # Re-encode as real PNG (Gemini may return JPEG data)
-            img = Image.open(io.BytesIO(part.inline_data.data))
-            img.save(output, format="PNG")
-            print(f"Saved: {output}", file=sys.stderr)
-            result_json(True, path=str(output), cost_cents=cost)
-            return
 
     result_json(False, error="No image returned")
     sys.exit(1)
