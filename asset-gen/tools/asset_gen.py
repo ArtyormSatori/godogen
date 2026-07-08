@@ -67,6 +67,33 @@ def result_json(ok: bool, path: str | None = None, cost_cents: int = 0, error: s
     print(json.dumps(d))
 
 
+def require_input(path_str: str, label: str = "Image") -> Path:
+    """Return the input path, or emit an error result and exit if it's missing."""
+    path = Path(path_str)
+    if not path.exists():
+        result_json(False, error=f"{label} not found: {path}")
+        sys.exit(1)
+    return path
+
+
+def prepare_output(path_str: str) -> Path:
+    """Return the output path with its parent directory created."""
+    output = Path(path_str)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    return output
+
+
+def save_png(data: bytes, output: Path) -> None:
+    """Re-encode arbitrary image bytes (backends often return JPEG) as a real PNG."""
+    Image.open(io.BytesIO(data)).save(output, format="PNG")
+
+
+def report_saved(output: Path, cost_cents: int) -> None:
+    """Emit the standard 'Saved' progress line plus a success result."""
+    print(f"Saved: {output}", file=sys.stderr)
+    result_json(True, path=str(output), cost_cents=cost_cents)
+
+
 # --- Image backends ---
 
 GEMINI_MODEL = "gemini-3.1-flash-image-preview"
@@ -85,7 +112,7 @@ GROK_ASPECT_RATIOS = [
     "2:1", "1:2", "19.5:9", "9:19.5", "20:9", "9:20", "auto",
 ]
 
-ALL_SIZES = ["512", "1K", "2K", "4K"]
+ALL_SIZES = GEMINI_SIZES  # superset: Gemini supports every size Grok does
 ALL_ASPECT_RATIOS = sorted(set(GEMINI_ASPECT_RATIOS + GROK_ASPECT_RATIOS))
 
 
@@ -115,10 +142,7 @@ def _generate_gemini(args, output: Path, cost: int):
 
     contents = []
     if args.image:
-        ref_path = Path(args.image)
-        if not ref_path.exists():
-            result_json(False, error=f"Reference image not found: {ref_path}")
-            sys.exit(1)
+        ref_path = require_input(args.image, "Reference image")
         contents.append(types.Part.from_bytes(data=ref_path.read_bytes(), mime_type=_mime_for_image(ref_path)))
     contents.append(args.prompt)
 
@@ -138,11 +162,8 @@ def _generate_gemini(args, output: Path, cost: int):
 
     for part in response.parts:
         if part.inline_data is not None:
-            # Re-encode as real PNG (Gemini may return JPEG data)
-            img = Image.open(io.BytesIO(part.inline_data.data))
-            img.save(output, format="PNG")
-            print(f"Saved: {output}", file=sys.stderr)
-            result_json(True, path=str(output), cost_cents=cost)
+            save_png(part.inline_data.data, output)
+            report_saved(output, cost)
             return
 
     result_json(False, error="No image returned")
@@ -152,11 +173,7 @@ def _generate_gemini(args, output: Path, cost: int):
 def _generate_grok(args, output: Path, cost: int):
     image_url = None
     if args.image:
-        ref_path = Path(args.image)
-        if not ref_path.exists():
-            result_json(False, error=f"Reference image not found: {ref_path}")
-            sys.exit(1)
-        image_url = _image_data_uri(ref_path)
+        image_url = _image_data_uri(require_input(args.image, "Reference image"))
 
     try:
         client = xai_sdk.Client()
@@ -167,15 +184,12 @@ def _generate_grok(args, output: Path, cost: int):
             aspect_ratio=args.aspect_ratio,
             resolution=args.size.lower(),
         )
-        # xAI returns JPEG; convert to real PNG
-        img = Image.open(io.BytesIO(resp.image))
-        img.save(output, format="PNG")
+        save_png(resp.image, output)
     except Exception as e:
         result_json(False, error=str(e))
         sys.exit(1)
 
-    print(f"Saved: {output}", file=sys.stderr)
-    result_json(True, path=str(output), cost_cents=cost)
+    report_saved(output, cost)
 
 
 def cmd_image(args):
@@ -193,8 +207,7 @@ def cmd_image(args):
             sys.exit(1)
         cost = GROK_COST
 
-    output = Path(args.output)
-    output.parent.mkdir(parents=True, exist_ok=True)
+    output = prepare_output(args.output)
 
     label = f"{backend} {size} {args.aspect_ratio}"
     if args.image:
@@ -209,13 +222,9 @@ def cmd_image(args):
 
 def cmd_video(args):
     cost = args.duration * VIDEO_COST_PER_SEC
-    output = Path(args.output)
-    output.parent.mkdir(parents=True, exist_ok=True)
+    output = prepare_output(args.output)
 
-    image_path = Path(args.image)
-    if not image_path.exists():
-        result_json(False, error=f"Reference image not found: {image_path}")
-        sys.exit(1)
+    image_path = require_input(args.image, "Reference image")
 
     print(f"Generating {args.duration}s video ({args.resolution})...", file=sys.stderr)
     image_url = _image_data_uri(image_path)
@@ -239,8 +248,7 @@ def cmd_video(args):
         result_json(False, error=str(e))
         sys.exit(1)
 
-    print(f"Saved: {output}", file=sys.stderr)
-    result_json(True, path=str(output), cost_cents=cost)
+    report_saved(output, cost)
 
 
 def _sidecar_path(output: Path) -> Path:
@@ -270,17 +278,13 @@ def _resume_hint(output: Path) -> str:
 
 
 def cmd_glb(args):
-    image_path = Path(args.image)
-    if not image_path.exists():
-        result_json(False, error=f"Image not found: {image_path}")
-        sys.exit(1)
+    image_path = require_input(args.image)
 
     preset = _resolve_preset(args.quality)
 
     face_limit = args.face_limit if args.quality == "default" else preset["face_limit"]
 
-    output = Path(args.output)
-    output.parent.mkdir(parents=True, exist_ok=True)
+    output = prepare_output(args.output)
 
     print(f"Generating GLB (quality={args.quality}, pbr={args.pbr}, face_limit={face_limit})...", file=sys.stderr)
 
@@ -313,23 +317,18 @@ def cmd_glb(args):
 
     sidecar["status"] = "complete"
     _write_sidecar(output, sidecar)
-    print(f"Saved: {output}", file=sys.stderr)
-    result_json(True, path=str(output), cost_cents=preset["cost_cents"])
+    report_saved(output, preset["cost_cents"])
 
 
 def cmd_rig(args):
-    image_path = Path(args.image)
-    if not image_path.exists():
-        result_json(False, error=f"Image not found: {image_path}")
-        sys.exit(1)
+    image_path = require_input(args.image)
 
     preset = _resolve_preset(args.quality)
     total_cost = preset["cost_cents"] + RIG_COST_CENTS
 
     face_limit = args.face_limit if args.quality == "default" else preset["face_limit"]
 
-    output = Path(args.output)
-    output.parent.mkdir(parents=True, exist_ok=True)
+    output = prepare_output(args.output)
 
     print(f"Generating rigged GLB (quality={args.quality}, face_limit={face_limit})...", file=sys.stderr)
 
@@ -385,15 +384,11 @@ def cmd_rig(args):
 
     sidecar["status"] = "complete"
     _write_sidecar(output, sidecar)
-    print(f"Saved: {output}", file=sys.stderr)
-    result_json(True, path=str(output), cost_cents=total_cost)
+    report_saved(output, total_cost)
 
 
 def cmd_retarget(args):
-    rigged = Path(args.rigged)
-    if not rigged.exists():
-        result_json(False, error=f"Rigged GLB not found: {rigged}")
-        sys.exit(1)
+    rigged = require_input(args.rigged, "Rigged GLB")
 
     try:
         rigged_sidecar = _read_sidecar(rigged)
@@ -406,8 +401,7 @@ def cmd_retarget(args):
         result_json(False, error=f"Sidecar for {rigged} is not a rig output")
         sys.exit(1)
 
-    output = Path(args.output)
-    output.parent.mkdir(parents=True, exist_ok=True)
+    output = prepare_output(args.output)
 
     print(f"Retargeting ({args.animation})...", file=sys.stderr)
 
@@ -433,8 +427,7 @@ def cmd_retarget(args):
 
     sidecar["status"] = "complete"
     _write_sidecar(output, sidecar)
-    print(f"Saved: {output}", file=sys.stderr)
-    result_json(True, path=str(output), cost_cents=RETARGET_COST_CENTS)
+    report_saved(output, RETARGET_COST_CENTS)
 
 
 def cmd_resume(args):
@@ -517,8 +510,7 @@ def cmd_resume(args):
 
     sidecar["status"] = "complete"
     _write_sidecar(output, sidecar)
-    print(f"Saved: {output}", file=sys.stderr)
-    result_json(True, path=str(output), cost_cents=0)
+    report_saved(output, 0)
 
 
 def main():
