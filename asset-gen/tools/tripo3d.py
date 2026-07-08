@@ -19,6 +19,8 @@ API_BASE = "https://api.tripo3d.ai/v2/openapi"
 
 MODEL_V31 = "v3.1-20260211"
 
+HTTP_TIMEOUT = 60  # seconds, per HTTP request
+
 
 def get_api_key() -> str:
     key = os.environ.get("TRIPO3D_API_KEY")
@@ -31,19 +33,45 @@ def _headers() -> dict:
     return {"Authorization": f"Bearer {get_api_key()}"}
 
 
+def _response_data(resp: requests.Response, context: str) -> dict:
+    """Validate an API response and return its ``data`` payload.
+
+    Raises RuntimeError (including the response body) on any HTTP error or
+    malformed JSON so failures surface with context instead of a bare
+    HTTPError/KeyError.
+    """
+    if not resp.ok:
+        raise RuntimeError(f"Tripo3D {context} failed: HTTP {resp.status_code}: {resp.text}")
+    try:
+        body = resp.json()
+    except ValueError as e:
+        raise RuntimeError(f"Tripo3D {context}: invalid JSON response: {resp.text}") from e
+    data = body.get("data")
+    if not isinstance(data, dict):
+        raise RuntimeError(f"Tripo3D {context}: no 'data' in response: {body}")
+    return data
+
+
 def upload_image(image_path: Path) -> str:
     with open(image_path, "rb") as f:
         files = {"file": (image_path.name, f, "image/png")}
-        resp = requests.post(f"{API_BASE}/upload", headers=_headers(), files=files)
-    resp.raise_for_status()
-    return resp.json()["data"]["image_token"]
+        resp = requests.post(f"{API_BASE}/upload", headers=_headers(),
+                             files=files, timeout=HTTP_TIMEOUT)
+    data = _response_data(resp, "image upload")
+    token = data.get("image_token")
+    if not token:
+        raise RuntimeError(f"Tripo3D image upload: no image_token in response: {data}")
+    return token
 
 
 def _submit_task(payload: dict) -> str:
-    resp = requests.post(f"{API_BASE}/task", headers=_headers(), json=payload)
-    if not resp.ok:
-        raise RuntimeError(f"Tripo3D task submit failed: HTTP {resp.status_code}: {resp.text}")
-    return resp.json()["data"]["task_id"]
+    resp = requests.post(f"{API_BASE}/task", headers=_headers(),
+                         json=payload, timeout=HTTP_TIMEOUT)
+    data = _response_data(resp, "task submit")
+    task_id = data.get("task_id")
+    if not task_id:
+        raise RuntimeError(f"Tripo3D task submit: no task_id in response: {data}")
+    return task_id
 
 
 def create_image_to_model_task(
@@ -105,14 +133,15 @@ def poll_task(task_id: str, timeout: int = 600, interval: int = 5) -> dict:
     start = time.time()
     url = f"{API_BASE}/task/{task_id}"
     while time.time() - start < timeout:
-        resp = requests.get(url, headers=_headers())
-        resp.raise_for_status()
-        data = resp.json()["data"]
-        status = data["status"]
+        resp = requests.get(url, headers=_headers(), timeout=HTTP_TIMEOUT)
+        data = _response_data(resp, f"task {task_id} poll")
+        status = data.get("status")
         if status == "success":
             return data
         if status in ("failed", "cancelled", "unknown"):
             raise RuntimeError(f"Task {task_id} {status}: {data}")
+        if status is None:
+            raise RuntimeError(f"Task {task_id}: no status in response: {data}")
         time.sleep(interval)
     raise TimeoutError(f"Task {task_id} timed out after {timeout}s")
 
@@ -122,7 +151,7 @@ def download_model(task_result: dict, output_path: Path) -> Path:
     url = out.get("pbr_model") or out.get("model") or out.get("base_model")
     if not url:
         raise ValueError(f"No model URL in output: {list(out.keys())}")
-    resp = requests.get(url)
+    resp = requests.get(url, timeout=HTTP_TIMEOUT)
     resp.raise_for_status()
     output_path.write_bytes(resp.content)
     return output_path

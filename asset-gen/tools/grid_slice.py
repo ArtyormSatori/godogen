@@ -9,9 +9,28 @@ Output: individual PNGs saved to output_dir, named 01.png..N.png or by --names.
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 from PIL import Image
+
+
+def _fail(error: str) -> None:
+    print(json.dumps({"ok": False, "error": error}))
+    sys.exit(1)
+
+
+def parse_grid(spec: str) -> tuple[int, int]:
+    parts = spec.lower().split("x")
+    if len(parts) != 2:
+        raise ValueError(f"invalid --grid {spec!r}, expected ColsxRows, e.g. 2x2")
+    try:
+        cols, rows = int(parts[0]), int(parts[1])
+    except ValueError:
+        raise ValueError(f"invalid --grid {spec!r}, expected integer ColsxRows, e.g. 2x2")
+    if cols < 1 or rows < 1:
+        raise ValueError(f"invalid --grid {spec!r}, cols and rows must be >= 1")
+    return cols, rows
 
 
 def slice_grid(src: Path, output_dir: Path, cols: int, rows: int, names: list[str] | None):
@@ -22,8 +41,7 @@ def slice_grid(src: Path, output_dir: Path, cols: int, rows: int, names: list[st
 
     total = cols * rows
     if names and len(names) != total:
-        print(json.dumps({"ok": False, "error": f"--names has {len(names)} entries, grid is {total} cells"}))
-        return
+        _fail(f"--names has {len(names)} entries, grid is {total} cells")
 
     paths = []
     for i in range(total):
@@ -46,7 +64,10 @@ def main():
     p.add_argument("--names", default=None, help="Comma-separated names (without .png). Default: 01, 02, ...")
     args = p.parse_args()
 
-    cols, rows = (int(x) for x in args.grid.lower().split("x"))
+    try:
+        cols, rows = parse_grid(args.grid)
+    except ValueError as e:
+        _fail(str(e))
     names = [n.strip() for n in args.names.split(",")] if args.names else None
     slice_grid(Path(args.input), Path(args.output), cols, rows, names)
 
